@@ -129,7 +129,8 @@ the GUI's ticked via override) is drawn as asked. Nothing steps under `--escalat
 | `--clearance` | Clearance to other-net copper (mm). Omitted, it is the board's **Default net-class** clearance, as on `route.py` (0.1 only when the board declares no Default class); `--clearance-ceiling` caps it. GUI: the QFN panel's **Clearance** box, unchecked = the board's value (#1328) | the board's Default class |
 | `--nets`, `-n` | Net patterns to include | All nets |
 | `--grid-step` | Routing grid step (mm); stub ends are snapped to it (#149). Match the `--grid-step` you give `route.py` | 0.1 |
-| `--escape-method` | `stub` (surface 45° fan) or `underpad` (via-drop); with `--nets`, `underpad` also escapes **interior (under-body) pads** (issue #410) | stub |
+| `--escape-method` | `stub` (surface 45° fan), `underpad` (via-drop) or `staggered` (a surface fan planned per side, see below); with `--nets`, `underpad` also escapes **interior (under-body) pads** (issue #410) | stub |
+| `--fan-pitch` | `--escape-method staggered`: the pitch (mm) a pad group's stub ends are spread to | 1.0 |
 | `--via-size` | Underpad escape via outer diameter (mm) | the board's Default class, else 0.45 |
 | `--via-drill` | Underpad escape via drill diameter (mm) | the board's Default class, else 0.25 |
 | `--board-edge-clearance` | Stub/via copper to the Edge.Cuts outline (mm); stubs are shortened or dropped, underpad vias near the edge rejected (#288) | the board's `min_copper_edge_clearance`, else `--clearance` |
@@ -200,6 +201,47 @@ stamp foreign copper at the rule, and the pairs above are priced for the two
 items' types, a track rule on a track pair pair-exact. A rule holds at every
 escalation rung. The run prints `.kicad_dru: N class/type-scoped ... clearance
 rule(s) held by this escape (#1565)`; a board with no such rule is unchanged.
+
+### Staggered fan — `--escape-method staggered`
+
+The `stub` fan gives every pad its own 45° leg. Two such legs from adjacent
+pads run `pitch/√2` apart, so at 0.4 mm pitch with a 0.2 mm track and 0.15 mm
+clearance (0.283 mm against the 0.35 mm needed) none of them is legal: the
+fans collapse to bare straight escapes and the router has to find every exit
+one net at a time, where the first net to arrive closes its neighbour's way
+out. `--escape-method staggered` plans each run of adjacent pads as one
+bundle instead (`qfn_fanout/staggered.py`):
+
+- every lane leaves its pad **straight**, at the pad pitch;
+- where the bundle turns 45°, the bend points are **staggered** along the
+  escape axis, so the diagonals keep the pad pitch (the lanes are parallel
+  offsets of one centreline);
+- the lane ends finish on one front, spread to `--fan-pitch` (default 1.0 mm:
+  room at each end for a track either side or a via of its own) and on the
+  `--grid-step` grid.
+
+A bundle takes the shape with the least copper that is legal: a **fan**
+(straight, 45°, straight; one-sided or a V), a **corner** (straight, 45°, then
+along the part's edge with the lanes stacked `--fan-pitch` apart), or a **jog**
+(a 45° step sideways at the pad pitch to pass a gap between nearby parts, then
+a fan). Every whole segment is tested with the stub fan's own checks (board
+edge, existing tracks and vias, holes and keep-outs, every pad's true copper,
+the net classes), the lanes are measured against each other exactly, and the
+first 2 mm straight ahead of each end must be free. A bundle with no
+room for `--fan-pitch` is tried at 0.8 and 0.6 of it and, last, left as
+straight escapes with staggered ends; the run prints one `Staggered fan:` line
+per bundle saying which it got.
+
+```bash
+python3 py_router/qfn_fanout.py board.kicad_pcb --output fanned.kicad_pcb \
+    --component U1 --nets 'ROW*' 'COL*' --width 0.2 --grid-step 0.1 \
+    --escape-method staggered
+```
+
+Limits: the stubs are laid at `--width` (a power net's stub is not widened),
+they do not end on same-net pads they pass, and nothing escalates below the
+run clearance. Lane ends land on the grid when the part sits at a multiple of
+90°. CLI only: the QFN panel cannot select it yet.
 
 ### Under-pad (via-drop) escape — `--escape-method underpad` (issue #164)
 

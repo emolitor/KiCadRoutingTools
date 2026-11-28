@@ -928,6 +928,15 @@ BGA_KNOWN_GAPS = {}
 QFN_CLI_ONLY = {f: ROUTE_CLI_ONLY[f] for f in ('--enable-used-layers',
                                                '--keep-thermal', '--output',
                                                '--strict-sizes')}
+# KNOWN GAPS (qfn_fanout.py). The QFN panel models the escape as one
+# checkbox (under-pad or stub), so it cannot ask for the staggered fan at
+# all: a replayed `--escape-method staggered` lays the plain stub fan, and
+# its pitch has no control either.
+QFN_KNOWN_GAPS = {
+    '--fan-pitch': "the end pitch of --escape-method staggered, which the "
+                   "QFN panel cannot select (its escape is an under-pad "
+                   "checkbox); a replay lays the plain stub fan",
+}
 # (--layer left this list when the QFN panel got its escape-layer choice: item
 # 0 is the part's mounted layer, the CLI's omitted flag, which is all the
 # panel could route on before.)
@@ -962,7 +971,7 @@ FLAG_COVERAGE = {
         action='fanout',
         probe=['python3', 'py_router/qfn_fanout.py', 'in.kicad_pcb',
                'out.kicad_pcb', '--component', 'U1', '--nets', 'PROBE_NET'],
-        cli_only=QFN_CLI_ONLY, known_gaps={}, reset_gaps={}),
+        cli_only=QFN_CLI_ONLY, known_gaps=QFN_KNOWN_GAPS, reset_gaps={}),
 }
 
 # The wx classes that reach the executor's `hasattr(ctrl, "SetValue")`

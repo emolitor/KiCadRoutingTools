@@ -264,6 +264,10 @@ QFN_CLEARANCE = 0.1  # mm
 # actually needs.
 QFN_ESCALATION_STEP = 0.005  # mm
 QFN_EXTENSION = 0.05  # mm - extension past pad edge before bend (0.1 -> 0.05: s2 rescan, -25 verdict on 65 QFN boards -- shorter stubs leave routing room)
+# --escape-method staggered: the pitch a pad group's stub ends are spread to.
+# 1.0 leaves each end room for a track either side or a via of its own; on a
+# 0.4 mm pitch QFN, ends left at 0.5 mm still closed one another in.
+QFN_FAN_PITCH = 1.0  # mm
 
 # Differential Pair defaults
 DIFF_PAIR_WIDTH = 0.3  # mm track width for differential pairs (GUI diff tab

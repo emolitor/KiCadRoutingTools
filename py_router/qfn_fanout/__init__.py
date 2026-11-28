@@ -113,6 +113,13 @@ LAST_BOARD_SETUP_VIAS: List[Dict] = []
 # fanout tab read it.
 LAST_HOLE_RULES: List[Dict] = []
 
+#: --escape-method staggered: one row per pad bundle of the last
+#: `generate_qfn_fanout` call -- its pads, the shape it took ('fan', 'corner',
+#: 'jog', or 'straight' when no fan fitted), the end pitch, the lanes laid and
+#: the pads dropped. Empty for the other escape methods. The CLI publishes it
+#: as JSON_SUMMARY `staggered_bundles`.
+LAST_STAGGERED_BUNDLES: List[Dict] = []
+
 
 def pad_has_via_escape(pad, segments, vias, escape_layer, copper_layers) -> bool:
     """Does this pad already have the escape a via-drop would give it (#1804)?
@@ -2252,6 +2259,9 @@ def _generate_qfn_fanout_all(footprint: Footprint,
                         # Default class via, or the fallback), so the
                         # underpad ladder may step it down.
                         via_from_class: bool = False,
+                        # escape_method 'staggered': the pitch (mm) the stub
+                        # ends of a pad group are spread to.
+                        fan_pitch: float = 1.0,
                         ) -> Tuple[List[Dict], List[Dict], List[str]]:
     """
     Generate QFN fanout tracks for a footprint.
@@ -2261,6 +2271,10 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     2. 45 degree segment fanning outward from center
 
     Edge pads get short straight (just past pad) + long 45 degree for maximum fan.
+    With escape_method 'staggered' the surface fan is planned per side instead
+    (qfn_fanout.staggered): each run of adjacent pads leaves as one bundle,
+    straight out, its 45-degree bends staggered so the diagonals keep the
+    track pitch, and its ends spread to `fan_pitch` on the routing grid.
     Center (interior/EP) pads have no edge for the surface fan; on a
     net-scoped run they escape by the underpad via-drop instead (issue #410;
     #1717: a stub run via-drops them after its surface fan). An unscoped run
@@ -2323,6 +2337,7 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     LAST_SKIPPED_INTERIOR.clear()   # #1717
     LAST_UNDERPAD_REPORT.clear()    # #1804: a run with no via-drop reports none
     LAST_STUB_REPORT.clear()        # #1834: nor one with no surface fan
+    LAST_STAGGERED_BUNDLES.clear()
     LAST_POWER_STUBS_AT_WIDTH.clear()   # #1743
     LAST_BOARD_SETUP_VIAS.clear()   # #1775
     LAST_HOLE_RULES.clear()         # #1853
@@ -2870,6 +2885,12 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     if _sxs:
         _lo_x, _hi_x = min(_sxs), max(_sxs)
         _lo_y, _hi_y = min(_sys), max(_sys)
+        if escape_method == 'staggered':
+            # a planned bundle runs on past the nearby parts before it
+            # spreads, so every pad it could reach is measured
+            from qfn_fanout.staggered import MAX_REACH as _stag_reach
+            _lo_x, _hi_x = _lo_x - _stag_reach, _hi_x + _stag_reach
+            _lo_y, _hi_y = _lo_y - _stag_reach, _hi_y + _stag_reach
 
         def _pad_near(p):
             r = 0.5 * math.hypot(p.size_x or 0.0, p.size_y or 0.0) + _pad_reach
@@ -2880,6 +2901,10 @@ def _generate_qfn_fanout_all(footprint: Footprint,
                         if _pad_near(p)]
     else:
         foreign_pads = []
+    # each pad with the reach of its bounding circle, for _seg_grazes
+    _foreign_pad_reach = [
+        (p, 0.5 * math.hypot(p.size_x or 0.0, p.size_y or 0.0) + _pad_reach)
+        for p in foreign_pads]
 
     # Escape room for NEIGHBOURING chips: the stubs their own fanout would lay,
     # each cut at the midline of a gap shared with this part. Only this part's
@@ -2987,7 +3012,16 @@ def _generate_qfn_fanout_all(footprint: Footprint,
         # margin*(sqrt2-1), enough to collapse fans check_drc grades clean
         # (uhk_trackball U1). NPTH copper-less pads are the map's holes.
         # #1529: every pair below at the two nets' classes too (`_pair`).
-        for pad in foreign_pads:
+        # A pad whose bounding circle, grown by the widest clearance any pad
+        # is held to, stays outside the segment's box cannot be within reach:
+        # skipped before the exact measure (the staggered plan tests thousands
+        # of long segments against every pad round the part).
+        _bx0, _bx1 = min(p1[0], p2[0]) - width / 2, max(p1[0], p2[0]) + width / 2
+        _by0, _by1 = min(p1[1], p2[1]) - width / 2, max(p1[1], p2[1]) + width / 2
+        for pad, _pr in _foreign_pad_reach:
+            if (pad.global_x < _bx0 - _pr or pad.global_x > _bx1 + _pr
+                    or pad.global_y < _by0 - _pr or pad.global_y > _by1 + _pr):
+                continue
             if pad.net_id == net_id or _pad_has_no_copper(pad):
                 continue
             if layer not in expand_pad_layers(pad.layers, [layer]):
@@ -3067,6 +3101,36 @@ def _generate_qfn_fanout_all(footprint: Footprint,
         return (_seg_grazes(p1, p2, net_id, cl)
                 or _hits_neighbour_reserve(p1, p2, net_id, cl)
                 or _hits_own_stubs(p1, p2, net_id, cl))
+
+    if escape_method == 'staggered':
+        # The side-by-side plan: every segment it lays is tested with the same
+        # predicates as a radial stub (board edge, the stub map, every pad
+        # exactly, the fanned nets' existing copper, a neighbouring chip's
+        # reserve), and against the plan's other lanes at the nets' pair
+        # clearance.
+        from qfn_fanout.staggered import plan_staggered_fanout
+        _plan = plan_staggered_fanout(
+            pad_infos, track_width=track_width, extension=extension,
+            grid_step=grid_step, fan_pitch=fan_pitch,
+            pad_pitch=layout.pad_pitch,
+            blocked=lambda _a, _b, _n: (_seg_grazes(_a, _b, _n)
+                                        or _hits_neighbour_reserve(_a, _b, _n)),
+            pair_clearance=lambda _a, _b: _pair(clearance, _a, _b, 'track'),
+            cancel=_cancel)
+        for _line in _plan.lines:
+            print(f"  {_line}")
+        LAST_STAGGERED_BUNDLES.extend(_plan.groups)
+        tracks = _plan.tracks(layer, track_width)
+        LAST_STUB_REPORT['dropped_pads'] = [
+            (pi.pad.pad_number, pi.pad.net_name) for pi in _plan.dropped]
+        LAST_STUB_REPORT['pads_tried'] = len(_plan.lanes) + len(_plan.dropped)
+        print(f"  Generated {len(tracks)} track segments ({len(_plan.lanes)} "
+              f"staggered stubs)")
+        _dropped = []
+        for pi in _plan.dropped:
+            if pi.pad.net_name and pi.pad.net_name not in _dropped:
+                _dropped.append(pi.pad.net_name)
+        return _serve_interior(tracks, _dropped)
 
     qfn_dropped: List[str] = []
     n_short = 0
@@ -3339,13 +3403,24 @@ def main():
                         help='Routing grid step in mm (default: 0.1). Fanned stub ends are '
                              'snapped to this grid so the router gets on-grid terminals (issue '
                              '#149); MATCH the --grid-step you pass to route.py.')
-    parser.add_argument('--escape-method', choices=['stub', 'underpad'], default='stub',
+    parser.add_argument('--escape-method', choices=['stub', 'underpad', 'staggered'], default='stub',
                         help="'stub' (default) = surface 45-degree fan; 'underpad' = drop a "
                              "through-via just past each pad and escape on an inner layer "
-                             "(issue #164), for crowded fine-pitch edges where the surface is full. "
+                             "(issue #164), for crowded fine-pitch edges where the surface is full; "
+                             "'staggered' = a surface fan planned per side: each run of adjacent "
+                             "pads leaves straight as one bundle, bends 45 degrees at staggered "
+                             "points so the diagonals keep the track pitch, and ends spread to "
+                             "--fan-pitch on the routing grid, every segment checked against the "
+                             "board (for a 0.4 mm pitch part, where the plain 45-degree fan "
+                             "cannot keep track width plus clearance). "
                              "With --nets either method via-drops the interior pads the filter "
                              "selects (stub: after its fan, #1717); a run without --nets never "
                              "via-drops the exposed/thermal pad.")
+    parser.add_argument('--fan-pitch', type=float, default=defaults.QFN_FAN_PITCH,
+                        help="--escape-method staggered: the pitch in mm the stub ends of a pad "
+                             f"group are spread to (default {defaults.QFN_FAN_PITCH}); a group "
+                             "with no room for it is tried at smaller pitches and, last, left "
+                             "as straight escapes with staggered ends")
     __import__('via_span').add_cli_flags(parser, "Drop the escape vias")
     parser.add_argument('--via-size', type=float, default=None,
                         help="Underpad escape via outer diameter (mm, default the board's "
@@ -3574,6 +3649,7 @@ def main():
             # at the ceiling when one was given, as route.py's map is.
             clearance_ceiling=getattr(args, 'clearance_ceiling', None),
             via_from_class=not _vs_explicit,                     # #1795
+            fan_pitch=args.fan_pitch,
         )
     except _SpanError as exc:
         print(f"Error: {exc}")
@@ -3766,6 +3842,8 @@ def main():
     # without re-parsing the board. `via_in_pad` is the fab question, so it
     # agrees with the IPC-4761 note printed above it.
     summary['allow_via_in_pad'] = bool(getattr(args, 'allow_via_in_pad', False))
+    if LAST_STAGGERED_BUNDLES:
+        summary['staggered_bundles'] = list(LAST_STAGGERED_BUNDLES)
     if LAST_UNDERPAD_REPORT:
         summary['via_in_pad'] = LAST_UNDERPAD_REPORT.get('via_in_pad', 0)
         summary['via_in_pad_clamped'] = LAST_UNDERPAD_REPORT.get('clamped', 0)
