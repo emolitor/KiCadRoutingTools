@@ -227,7 +227,8 @@ along the part's edge with the lanes stacked `--fan-pitch` apart), or a **jog**
 a fan). Every whole segment is tested with the stub fan's own checks (board
 edge, existing tracks and vias, holes and keep-outs, every pad's true copper,
 the net classes), the lanes are measured against each other exactly, and the
-first 2 mm straight ahead of each end must be free. A bundle with no
+first 2 mm straight ahead of each end must be free -- of the board, and of
+every bundle planned after it. A bundle with no
 room for `--fan-pitch` is tried at 0.8 and 0.6 of it and, last, left as
 straight escapes with staggered ends; the run prints one `Staggered fan:` line
 per bundle saying which it got. A bundle's search stops after 40000 segment

@@ -33,7 +33,7 @@ segment (the radial fan's own test: board edge, existing tracks and vias,
 holes and keep-outs, every pad's true copper), by exact segment distances
 between the plan's lanes at the nets' pair clearance, and by a run-out probe:
 the first `RUNOUT` mm straight ahead of each lane end must be free too, so an
-end is never laid facing a wall. A bundle with no room for `fan_pitch` is
+end is never laid facing a wall, and a later bundle keeps out of it. A bundle with no room for `fan_pitch` is
 tried at smaller pitches and, last, left as straight escapes with staggered
 ends.
 
@@ -345,11 +345,16 @@ class _Group:
         for i in range(self.n):
             if not pl.clear_of_placed(board[i], self.nets[i]):
                 return False
+            # ... nor through the run-out an earlier bundle's end was promised
+            if not pl.clear_of_reserved(board[i], self.nets[i]):
+                return False
         for i, (a, b) in enumerate(probes):
             ga, gb = fr.to_board(*a), fr.to_board(*b)
             if not pl.static_clear(ga, gb, self.nets[i]):
                 return False
             if not pl.clear_of_placed([ga, gb], self.nets[i]):
+                return False
+            if not pl.clear_of_reserved([ga, gb], self.nets[i]):
                 return False
             for j in range(self.n):
                 if j != i and self.nets[i] != self.nets[j] and \
@@ -390,7 +395,7 @@ class _Group:
                 return False
             if not self.feasible(paths, probes):
                 return False
-            best = self.found = (cost, shape, paths)
+            best = self.found = (cost, shape, paths, probes)
             return True
 
         # fan: a V about each pivot, and one-sided with a sideways shift
@@ -511,6 +516,9 @@ class _Planner:
         self._pair = pair_clearance
         self.spacing = track_width            # + clearance, set by the caller
         self.placed: List[Tuple[List[Point], int]] = []
+        #: the run-outs ahead of the placed lanes' ends: kept free of every
+        #: later bundle's lanes and run-outs
+        self.reserved: List[Tuple[List[Point], int]] = []
         self._cache: Dict[Tuple, bool] = {}
         self.checks = 0
         self.budget: Optional[int] = None     # checks left in a bundle's search
@@ -545,6 +553,12 @@ class _Planner:
 
     def clear_of_placed(self, pts, net_id) -> bool:
         for other, onet in self.placed:
+            if onet != net_id and not self.lanes_apart(pts, net_id, other, onet):
+                return False
+        return True
+
+    def clear_of_reserved(self, pts, net_id) -> bool:
+        for other, onet in self.reserved:
             if onet != net_id and not self.lanes_apart(pts, net_id, other, onet):
                 return False
         return True
@@ -589,7 +603,7 @@ def plan_staggered_fanout(pad_infos,
     (board mm) breaks a rule against anything already on the board;
     `pair_clearance(net_a, net_b)` is the clearance between two of the plan's
     own tracks. Bundles are planned largest first, each clear of the ones
-    before it.
+    before it and of the run-outs ahead of their ends.
     """
     plan = StaggeredPlan()
     infos = [pi for pi in pad_infos if pi.side != 'center']
@@ -652,11 +666,13 @@ def plan_staggered_fanout(pad_infos,
             planner.budget = None
         fr = g.frame
         if chosen is not None:
-            pitch, cost, shape, paths = chosen
+            pitch, cost, shape, paths, probes = chosen
             for i, pts in enumerate(paths):
                 board = [fr.to_board(*p) for p in pts]
                 plan.lanes.append(PlannedLane(g.infos[i], board, shape))
                 planner.placed.append((board, g.nets[i]))
+            for i, (a, b) in enumerate(probes):
+                planner.reserved.append(([fr.to_board(*a), fr.to_board(*b)], g.nets[i]))
             plan.groups.append({'label': label, 'shape': shape, 'pitch': pitch,
                                 'lanes': g.n, 'copper_mm': round(cost, 2)})
             plan.lines.append(f"Staggered fan: {label}: {shape}, ends at "

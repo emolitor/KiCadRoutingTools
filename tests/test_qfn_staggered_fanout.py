@@ -28,6 +28,9 @@ The planner (qfn_fanout/staggered.py), on synthetic lanes and obstacles:
   7b. A bundle's search is bounded by a COUNT of segment checks: cut short
      before it finds a fan it falls back to straight escapes and says so, and
      the same input gives the same plan again.
+  7c. The run-out ahead of a placed bundle's ends is kept free by the next
+     bundle. CONTROL: with that one check disabled the same two bundles put
+     an end of the second inside a run-out of the first.
 
 The engine and CLI, on a 48-pin 0.4 mm QFN:
 
@@ -99,6 +102,25 @@ def plan_of(infos, rects=(), fan_pitch=1.0, pad_pitch=0.4, grid=GRID):
         infos, track_width=W, extension=0.1, grid_step=grid,
         fan_pitch=fan_pitch, blocked=walls(list(rects)),
         pair_clearance=lambda a, b: CL, pad_pitch=pad_pitch)
+
+
+def runout_gap(plan, first, second):
+    """The smallest centre-line distance from the run-out ahead of a lane end
+    of the nets `first` to a lane of the nets `second`."""
+    best = math.inf
+    for la in plan.lanes:
+        if la.net_id not in first:
+            continue
+        (x0, y0), (x1, y1) = la.points[-2], la.points[-1]
+        leg = math.hypot(x1 - x0, y1 - y0)
+        rx, ry = x1 + (x1 - x0) / leg * RUNOUT, y1 + (y1 - y0) / leg * RUNOUT
+        for lb in plan.lanes:
+            if lb.net_id not in second:
+                continue
+            for a, b in zip(lb.points, lb.points[1:]):
+                best = min(best, segment_to_segment_distance(
+                    x1, y1, rx, ry, a[0], a[1], b[0], b[1]))
+    return best
 
 
 def min_lane_gap(plan):
@@ -268,6 +290,39 @@ class ThePlanner(unittest.TestCase):
                             for l in cut.lines), cut.lines)
         self.assertEqual(len(cut.lanes), 5, "every pad still gets its escape")
         self.assertEqual([l.points for l in cut.lanes], [l.points for l in again.lanes])
+
+    def test_07c_a_placed_bundles_run_out_is_kept_free(self):
+        import qfn_fanout.staggered as st
+
+        def fixture():
+            # a part's corner: four pads on one side, two just round it. The
+            # walls leave the four one way out, along the edge past the two.
+            first = lanes(4)
+            second = lanes(2, origin=(102.2, 100.0), e=(1.0, 0.0))
+            for k, pi in enumerate(second):
+                pi.pad.net_id, pi.pad.net_name = 50 + k, f'M{k}'
+                pi.side, pi.pad.pad_number = 'right', f'R{k + 1}'
+            return first + second
+
+        rects = [(96.0, 104.2, 102.2, 105.0), (96.0, 99.0, 99.2, 105.0)]
+        a_nets, b_nets = {10, 11, 12, 13}, {50, 51}
+        keep = st._Planner.clear_of_reserved
+        try:
+            st._Planner.clear_of_reserved = lambda self, pts, net_id: True
+            loose = plan_of(fixture(), rects)
+        finally:
+            st._Planner.clear_of_reserved = keep
+        self.assertEqual([g['shape'] for g in loose.groups], ['corner', 'fan'])
+        self.assertGreaterEqual(min_lane_gap(loose), NEED - 1e-6)
+        self.assertLess(runout_gap(loose, a_nets, b_nets), NEED - 1e-6,
+                        "CONTROL: without the reservation the plan is legal lane "
+                        "to lane, and an end of the second bundle stands in a "
+                        "run-out of the first")
+        plan = plan_of(fixture(), rects)
+        self.assertEqual(len(plan.lanes), 6)
+        self.assertEqual([g['shape'] for g in plan.groups], ['corner', 'fan'])
+        self.assertGreaterEqual(min_lane_gap(plan), NEED - 1e-6)
+        self.assertGreaterEqual(runout_gap(plan, a_nets, b_nets), NEED - 1e-6)
 
 
 # -------------------------------------------------------------------- board
