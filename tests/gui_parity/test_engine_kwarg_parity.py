@@ -95,6 +95,11 @@ CLI_ONLY_OK = {
     # Both run the CLIs (also from the GUI's Place + Route); the GUI's own
     # routing always routes to ship.
     "quick": "a placement review / seed judge via the CLI; the GUI routes to ship",
+    # A GAP, not design: the GUI has no control for it yet, so a GUI run
+    # cannot ask for it (the same row is in the flag-coverage gate's
+    # ROUTE_KNOWN_GAPS). It leaves this list with the route dialog's layer
+    # axes control.
+    "layer_directions": "GAP: --layer-directions has no GUI control yet",
     # (net_name_patterns was exempted here as "the GUI has no raw globs".
     # REVERSED: ai_plan resolving a plan's globs to exact names BEFORE the
     # call is not the reason the exemption is safe, it is the reason it was

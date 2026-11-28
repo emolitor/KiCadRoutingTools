@@ -297,7 +297,7 @@ def _dump_engine_config(engine, cfg):
 _FINALIZE_ROUTE_KNOBS = (
     'via_cost', 'ordering_strategy', 'direction_order', 'max_iterations',
     'max_probe_iterations', 'heuristic_weight', 'turn_cost',
-    'direction_preference_cost', 'proximity_heuristic_factor',
+    'direction_preference_cost', 'layer_directions', 'proximity_heuristic_factor',
     'stub_proximity_radius', 'stub_proximity_cost', 'via_proximity_cost',
     'bga_proximity_radius', 'bga_proximity_cost', 'bga_exclusion_zones',
     'disable_bga_zones', 'track_proximity_distance', 'track_proximity_cost',
@@ -2711,6 +2711,10 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 minimal_obstacle_cache: bool = False,
                 schematic_dir: Optional[str] = None,
                 layer_costs: Optional[List[float]] = None,
+                # --layer-directions: {layer name: 'h' | 'v' | 'none'}, the
+                # preferred track axis of the layers it names. None = every
+                # layer by its position in `layers` (first horizontal).
+                layer_directions: Optional[Dict[str, str]] = None,
                 # #498: {layer: mm} per-layer clearance. None (both fronts) ->
                 # auto-read the sibling .kicad_dru; explicit dict (tests) wins.
                 layer_clearances: Optional[Dict[str, float]] = None,
@@ -3398,6 +3402,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
 
     costs_str = ', '.join(f"{layers[i]}={layer_costs[i]}x" for i in range(min(len(layers), len(layer_costs))))
     print(f"  Layer costs: {costs_str}")
+    from route_presets import layer_direction_words
+    print(f"  Layer directions: "
+          f"{layer_direction_words(layers, layer_directions, direction_preference_cost, layer_costs)}")
 
     # Calculate layer-specific widths for impedance-controlled routing.
     # #610: with --track-width OMITTED the impedance request sets the width
@@ -3648,6 +3655,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         debug_memory=debug_memory, layer_costs=layer_costs
     )
     config_kwargs['power_tap_neckdown'] = power_tap_neckdown
+    if layer_directions:
+        config_kwargs['layer_directions'] = dict(layer_directions)
     # #1253: the rules the board's design brief declares join the caller's,
     # read here in the engine so the CLI and the GUI both get them with no
     # flag. Only the OUTERMOST call reads the brief: the nested sub-runs (the
@@ -11366,6 +11375,12 @@ For differential pair routing, use route_diff.py:
     from fab_tiers import (add_fab_tier_args, fab_tier_from_args, set_default_fab_tier,
                            enforce_fab_floors, count_copper_layers_in_file)
     add_fab_tier_args(parser)
+    import route_presets
+    route_presets.add_preset_args(parser)
+    # --preset moves DEFAULTS, so it is read before the parse and every flag
+    # typed on the command line still wins.
+    _preset = route_presets.preset_from_argv(sys.argv[1:])
+    route_presets.apply_preset_defaults(parser, _preset)
     if '--capabilities' in sys.argv[1:]:
         # Answered BEFORE parse_args, and before any board is touched:
         # `input_file` is a required positional, and "is this the engine I
@@ -11547,6 +11562,18 @@ For differential pair routing, use route_diff.py:
         if len(args.layers) > 2:
             print(f"Using all {len(args.layers)} copper layers: "
                   f"{' '.join(args.layers)} (override with --layers)")
+
+    # --preset: the layer prices need the layer list, so they resolve here;
+    # then say what the preset came to, value by value.
+    args.layer_costs, _preset_costs = route_presets.resolve_layer_costs(
+        _preset, args.layer_costs, args.layers)
+    for _line in route_presets.preset_report(_preset, args, sys.argv[1:], _preset_costs):
+        print(_line)
+    try:
+        args.layer_directions = route_presets.parse_layer_directions(
+            args.layer_directions, args.layers)
+    except ValueError as _lde:
+        parser.error(f"--layer-directions: {_lde}")
 
     if args.list_groups:
         from group_routing import block_net_names
@@ -11970,6 +11997,7 @@ For differential pair routing, use route_diff.py:
                 mps_segment_intersection=args.mps_segment_intersection,
                 schematic_dir=args.schematic_dir,
                 layer_costs=args.layer_costs,
+                layer_directions=args.layer_directions,
                 add_teardrops=args.add_teardrops,
                 collect_stats=args.stats,
                 fix_drc_settings=not args.no_fix_drc_settings)

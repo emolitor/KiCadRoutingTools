@@ -445,6 +445,10 @@ class GridRouteConfig:
     # ever moved off routing_defaults' value again, re-measure rather than
     # assuming either that coherence is free or that it is harmless.
     direction_preference_cost: int = 250  # Cost penalty for non-preferred direction (0 = disabled)
+    # --layer-directions: {layer name: 'h' | 'v' | 'none'}. A layer named here
+    # prefers that axis; any other keeps its positional default (see
+    # get_layer_direction_preferences). None = positional for every layer.
+    layer_directions: Optional[Dict[str, str]] = None
     # Bus routing - auto-detection and parallel routing of grouped nets
     bus_enabled: bool = False  # Enable bus detection and routing
     bus_detection_radius: float = 5.0  # mm - max endpoint distance to form bus
@@ -1300,15 +1304,19 @@ class GridRouteConfig:
         """Get layer direction preferences for the Rust router.
 
         Returns list of preferences: 0=horizontal, 1=vertical, 255=none.
-        Pattern alternates H/V starting with horizontal on top layer.
+        Pattern alternates H/V starting with horizontal on top layer; a layer
+        named in ``layer_directions`` takes the axis given for it instead, so
+        the axes do not depend on the order of ``layers``.
         Returns empty list if direction_preference_cost is 0 (disabled).
         """
         if self.direction_preference_cost == 0:
             return []  # Disabled
+        by_name = self.layer_directions or {}
+        code = {'h': 0, 'v': 1, 'none': 255}
         prefs = []
-        for i in range(len(self.layers)):
+        for i, layer in enumerate(self.layers):
             # Alternate: even layers (0, 2, 4) = horizontal (0), odd layers (1, 3, 5) = vertical (1)
-            prefs.append(i % 2)
+            prefs.append(code.get(by_name.get(layer), i % 2))
         return prefs
 
     def cell_cost(self, cost_mm: float) -> int:

@@ -228,6 +228,17 @@ def _keep_away(ns, cwd):
     return keep_away_knob_error(ns.keep_away_free, ns.keep_away_cost)
 
 
+def _layer_directions(ns, cwd):
+    from route_presets import parse_layer_directions
+    try:
+        # the layers are the board's when --layers is omitted, which the
+        # command alone cannot say; its spelling is judged either way
+        parse_layer_directions(getattr(ns, 'layer_directions', None),
+                               getattr(ns, 'layers', None))
+    except ValueError as e:
+        return f"--layer-directions: {e}"
+
+
 def _route_group_empty(ns, cwd):
     if ns.group is not None and not ns.group.strip():
         return "--group was given an empty name"
@@ -318,7 +329,8 @@ def _cap_intent_unreadable(ns, cwd):
 
 #: tool -> its argument-judged post-parse checks, in its main's order.
 POST_PARSE = {
-    'route.py': (_fab_overrides_missing, _output_twice, _route_group_empty,
+    'route.py': (_fab_overrides_missing, _output_twice, _layer_directions,
+                 _route_group_empty,
                  _keep_away, _route_force_reroute_unscoped, _route_group_sources,
                  _route_power_nets_count_mismatch, _net_clearances_unreadable),
     'route_diff.py': (_keep_away, _fab_overrides_missing, _output_twice,
@@ -348,6 +360,7 @@ REFUSAL_SITES = {
         'call:fab_tier_from_args': ('file', '_fab_overrides_missing'),
         'specify the output path once: positional': ('argv', '_output_twice'),
         '--via-span: ': ('board', "the board's copper layers"),
+        '--layer-directions: ': ('argv', '_layer_directions'),
         'except GroupError from parse_sources':
             ('never a step', 'under --list-groups, which is refused'),
         'if args.group is not None and (not args.group.strip())':

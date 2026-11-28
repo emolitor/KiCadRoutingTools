@@ -855,11 +855,19 @@ ROUTE_CLI_ONLY = {
 # row or an alias. Listed so this gate stays green while the list stays
 # visible; taking an entry off is that code change.
 #
-# EMPTY now. It held --component (a route step never read its refs, so a
+# It held --component (a route step never read its refs, so a
 # replay routed every net), the keepout / guide-corridor layer and spacing
 # flags (controls that were never reset), and --no-fix-drc-settings (its
 # checkbox was a preference no step reset); each left when its fix landed.
-ROUTE_KNOWN_GAPS = {}
+ROUTE_KNOWN_GAPS = {
+    '--preset': "moves the DEFAULTS of --layer-costs, --via-cost, "
+                "--same-net-pad-clearance and --escalation; the GUI has no "
+                "preset choice, so a replay routes at the controls' own "
+                "defaults unless the plan sets each value",
+    '--layer-directions': "the preferred axis per layer by name; the GUI has "
+                          "no control for it, so a replay keeps the axes of "
+                          "the layer order",
+}
 
 # REACHED, but the control is not restored by swig_gui's
 # reset_params_to_defaults, which the plan executor runs before EVERY step: a
@@ -1944,6 +1952,12 @@ _POST_PARSE_WITNESSES = (
      '--force-reroute --nets X_P X_N', None),
     ('_keep_away', 'route.py a.kicad_pcb b.kicad_pcb --nets X --keep-away A:B:x',
      '--keep-away'),
+    ('_layer_directions', 'route.py a.kicad_pcb b.kicad_pcb --nets X '
+     '--layer-directions F.Cu=diagonal', '--layer-directions'),
+    ('_layer_directions', 'route.py a.kicad_pcb b.kicad_pcb --nets X '
+     '--layers F.Cu B.Cu --layer-directions In1.Cu=h', '--layer-directions'),
+    ('_layer_directions', 'route.py a.kicad_pcb b.kicad_pcb --nets X '
+     '--layer-directions B.Cu=h F.Cu=v', None),
     ('_route_force_reroute_unscoped', 'route.py a.kicad_pcb b.kicad_pcb '
      '--force-reroute', 'explicit net scope'),
     ('_route_force_reroute_unscoped', 'route.py a.kicad_pcb b.kicad_pcb '
