@@ -25,6 +25,9 @@ The planner (qfn_fanout/staggered.py), on synthetic lanes and obstacles:
      the report says why.
   6. A pad whose straight escape is blocked is dropped, the rest still fan.
   7. A part rotated off the axes: the same shapes, bends still 45 degrees.
+  7b. A bundle's search is bounded by a COUNT of segment checks: cut short
+     before it finds a fan it falls back to straight escapes and says so, and
+     the same input gives the same plan again.
 
 The engine and CLI, on a 48-pin 0.4 mm QFN:
 
@@ -245,6 +248,26 @@ class ThePlanner(unittest.TestCase):
                      for p in (l.points[-1] for l in plan.lanes))
         for a, b in zip(lat, lat[1:]):
             self.assertAlmostEqual(b - a, 1.0, places=6)
+
+
+    def test_07b_the_search_is_bounded_by_a_check_count(self):
+        import qfn_fanout.staggered as st
+        rects = [(90.0, 102.5, 100.8, 103.5), (103.3, 102.5, 115.0, 103.5)]
+        full = plan_of(lanes(5), rects)
+        self.assertEqual([g['shape'] for g in full.groups], ['jog'],
+                         "CONTROL: with the full budget this bundle jogs")
+        keep = st.CHECK_BUDGET
+        try:
+            st.CHECK_BUDGET = 30
+            cut = plan_of(lanes(5), rects)
+            again = plan_of(lanes(5), rects)
+        finally:
+            st.CHECK_BUDGET = keep
+        self.assertEqual([g['shape'] for g in cut.groups], ['straight'])
+        self.assertTrue(any('no legal fan found in 30 checks' in l
+                            for l in cut.lines), cut.lines)
+        self.assertEqual(len(cut.lanes), 5, "every pad still gets its escape")
+        self.assertEqual([l.points for l in cut.lanes], [l.points for l in again.lanes])
 
 
 # -------------------------------------------------------------------- board

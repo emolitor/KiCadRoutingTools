@@ -72,6 +72,11 @@ _JOG_STEP = 0.2
 _PITCH_LADDER = (1.0, 0.8, 0.6)
 #: Depth stagger (mm) between neighbouring ends of a straight-only bundle.
 _STRAIGHT_STAGGER = 0.6
+#: Segment checks one bundle's search may spend, over every pitch it tries.
+#: A count, never a clock, so a run lays the same copper every time. A long
+#: pad run boxed in by other parts has no fan to find, and without the bound
+#: the jog search looked for one for minutes.
+CHECK_BUDGET = 40000
 _EPS = 1e-6
 
 
@@ -172,6 +177,10 @@ def _clean(pts: Sequence[Tuple[float, float]]) -> List[Tuple[float, float]]:
                 continue
         out.append(p)
     return out
+
+
+class _BudgetSpent(Exception):
+    """A bundle's search has used its CHECK_BUDGET."""
 
 
 class _Group:
@@ -359,6 +368,7 @@ class _Group:
         """The cheapest legal plan at `pitch`: (cost, shape, paths) or None."""
         n = self.n
         best = None
+        self.found = None           # the best so far, for a search cut short
         a_min = max(self.h) + self.pl.extension
         a_cap = min(self.straight_max)
         depths = []
@@ -380,7 +390,7 @@ class _Group:
                 return False
             if not self.feasible(paths, probes):
                 return False
-            best = (cost, shape, paths)
+            best = self.found = (cost, shape, paths)
             return True
 
         # fan: a V about each pivot, and one-sided with a sideways shift
@@ -434,6 +444,11 @@ class _Group:
         # jog: out, a uniform 45-degree step sideways at the pad pitch, on
         # straight past whatever stood in the way, then a fan
         mitre = self.pitch * _MITRE
+        # beyond the gap the fan pivots on the middle lane or on an end one
+        jog_centres = []
+        for c in (self._centres()[0], 0.0, float(n - 1)):
+            if c not in jog_centres:
+                jog_centres.append(c)
         for sigma in (+1, -1):
             for a in depths[::4]:
                 bends = [a + ((n - 1 - i) if sigma > 0 else i) * mitre for i in range(n)]
@@ -455,7 +470,7 @@ class _Group:
                     # how far the jogged bundle can run on, lane by lane
                     reach = min(self._reach(i, after[i], MAX_REACH, after[i][0])
                                 for i in range(n))
-                    for centre in self._centres():
+                    for centre in jog_centres:
                         run = 0.0
                         while base0 + run <= reach + _EPS:
                             got = self.fan_from(after, base0 + run, centre, 0.0, pitch)
@@ -498,11 +513,16 @@ class _Planner:
         self.placed: List[Tuple[List[Point], int]] = []
         self._cache: Dict[Tuple, bool] = {}
         self.checks = 0
+        self.budget: Optional[int] = None     # checks left in a bundle's search
 
     def static_clear(self, a: Point, b: Point, net_id: int) -> bool:
         key = (round(a[0], 5), round(a[1], 5), round(b[0], 5), round(b[1], 5), net_id)
         hit = self._cache.get(key)
         if hit is None:
+            if self.budget is not None:
+                if self.budget <= 0:
+                    raise _BudgetSpent()
+                self.budget -= 1
             self.checks += 1
             hit = self._cache[key] = not self._blocked(a, b, net_id)
         return hit
@@ -611,15 +631,25 @@ def plan_staggered_fanout(pad_infos,
                  f"{g.infos[0].pad.pad_number}..{g.infos[-1].pad.pad_number} "
                  f"({g.n} lane{'s' if g.n != 1 else ''})")
         chosen = None
+        cut_short = False
         if min(g.straight_max) > 0.0 and g.pitch >= planner.spacing - _EPS:
-            for pitch in pitches:
-                for g.stagger in g.staggers:
-                    got = g.search(pitch)
-                    if got is not None:
-                        chosen = (pitch,) + got
+            planner.budget = CHECK_BUDGET
+            pitch = None
+            try:
+                for pitch in pitches:
+                    for g.stagger in g.staggers:
+                        got = g.search(pitch)
+                        if got is not None:
+                            chosen = (pitch,) + got
+                            break
+                    if chosen is not None:
                         break
-                if chosen is not None:
-                    break
+            except _BudgetSpent:
+                # keep what the search had found when its checks ran out
+                cut_short = True
+                if g.found is not None:
+                    chosen = (pitch,) + g.found
+            planner.budget = None
         fr = g.frame
         if chosen is not None:
             pitch, cost, shape, paths = chosen
@@ -630,7 +660,9 @@ def plan_staggered_fanout(pad_infos,
             plan.groups.append({'label': label, 'shape': shape, 'pitch': pitch,
                                 'lanes': g.n, 'copper_mm': round(cost, 2)})
             plan.lines.append(f"Staggered fan: {label}: {shape}, ends at "
-                              f"{pitch:g} mm pitch, {cost:.1f} mm of copper")
+                              f"{pitch:g} mm pitch, {cost:.1f} mm of copper"
+                              + (f" (search stopped at {CHECK_BUDGET} checks)"
+                                 if cut_short else ""))
             continue
         paths, dropped = g.straight_only()
         for i, pts in sorted(paths.items()):
@@ -646,6 +678,7 @@ def plan_staggered_fanout(pad_infos,
                             'lanes': g.n - len(dropped), 'dropped': len(dropped)})
         why = ("the pad pitch is below track width plus clearance"
                if g.pitch < planner.spacing - _EPS else
+               f"no legal fan found in {CHECK_BUDGET} checks" if cut_short else
                "no legal fan found at " + ', '.join(f"{p:g}" for p in pitches) + " mm pitch")
         plan.lines.append(f"Staggered fan: {label}: straight escapes with staggered "
                           f"ends ({why})"

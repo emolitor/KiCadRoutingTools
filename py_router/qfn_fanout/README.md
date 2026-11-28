@@ -230,7 +230,9 @@ the net classes), the lanes are measured against each other exactly, and the
 first 2 mm straight ahead of each end must be free. A bundle with no
 room for `--fan-pitch` is tried at 0.8 and 0.6 of it and, last, left as
 straight escapes with staggered ends; the run prints one `Staggered fan:` line
-per bundle saying which it got.
+per bundle saying which it got. A bundle's search stops after 40000 segment
+checks (a count, so a run is repeatable) and keeps the best plan found by
+then, which bounds the time a long pad run boxed in by other parts can cost.
 
 ```bash
 python3 py_router/qfn_fanout.py board.kicad_pcb --output fanned.kicad_pcb \
