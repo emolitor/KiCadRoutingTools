@@ -678,9 +678,15 @@ def apply_step_params(step, dialog):
                               'underpad_escape', None)
                 if chk is None:
                     return False
-                # Only 'underpad' turns the checkbox ON; 'stub' (and anything
-                # else this panel cannot express) turns it off, which is what
-                # the panel's own config->token mapping means in reverse.
+                # 'underpad' turns the checkbox ON and 'stub' turns it off,
+                # which is the panel's own config->token mapping in reverse.
+                # Any other method (qfn_fanout's CLI-only 'staggered') is one
+                # this panel cannot express: leave the control alone and
+                # report the param as not applied -- clearing the box and
+                # answering True replayed a STUB fanout while the notes said
+                # the recorded method had been set.
+                if v not in ('underpad', 'stub'):
+                    return False
                 chk.SetValue(v == 'underpad')
                 return True
             opts = getattr(tab, 'bga_options', None)

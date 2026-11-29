@@ -160,6 +160,27 @@ def main():
           "escape_method='stub' clears underpad_escape "
           "(the mapping is reversible, not set-only)")
 
+    # --- 3b. A method the QFN panel cannot express is REPORTED, not faked ----
+    # qfn_fanout's 'staggered' has no control on this panel. The executor used
+    # to clear the under-pad box and answer "set escape_method=staggered": a
+    # stub fanout replayed under the recorded method's name.
+    step_stag = manifest_to_plan.parse_command(
+        ['python3', 'qfn_fanout.py', 'in.kicad_pcb', 'out.kicad_pcb',
+         '--component', 'U2', '--escape-method', 'staggered'])
+    check(step_stag['params'].get('escape_method') == 'staggered',
+          "converter carries escape_method=staggered")
+    qfn.underpad_escape.SetValue(True)
+    notes = apply_step_params(step_stag, dlg)
+    check(not any('set escape_method' in n for n in notes),
+          "a QFN step with escape_method='staggered' is NOT reported as set",
+          f"notes={notes}")
+    check(any('escape_method' in n and 'ignored' in n for n in notes),
+          "it is reported as having no control",
+          f"notes={notes}")
+    check(qfn.underpad_escape.GetValue() is True,
+          "and the under-pad box is left as it was, not cleared")
+    qfn.underpad_escape.SetValue(False)
+
     # --- 4. The BGA path is not broken by the fix ----------------------------
     bga_step = manifest_to_plan.parse_command(
         ['python3', 'bga_fanout.py', 'in.kicad_pcb', 'out.kicad_pcb',
