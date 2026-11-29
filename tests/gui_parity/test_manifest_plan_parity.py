@@ -1967,6 +1967,13 @@ _POST_PARSE_WITNESSES = (
      '--layers F.Cu B.Cu --layer-directions In1.Cu=h', '--layer-directions'),
     ('_layer_directions', 'route.py a.kicad_pcb b.kicad_pcb --nets X '
      '--layer-directions B.Cu=h F.Cu=v', None),
+    ('_layer_directions', 'route.py a.kicad_pcb b.kicad_pcb --nets X '
+     '--layers F.Cu In1.Cu B.Cu --layer-costs 1.0 -1 1.0 '
+     '--layer-directions In1.Cu=h', 'negative --layer-costs entry'),
+    ('_fan_pitch_not_positive', 'qfn_fanout.py a.kicad_pcb --output b.kicad_pcb '
+     '--escape-method staggered --fan-pitch 0', '--fan-pitch must be a positive'),
+    ('_fan_pitch_not_positive', 'qfn_fanout.py a.kicad_pcb --output b.kicad_pcb '
+     '--escape-method staggered --fan-pitch 0.8', None),
     ('_route_force_reroute_unscoped', 'route.py a.kicad_pcb b.kicad_pcb '
      '--force-reroute', 'explicit net scope'),
     ('_route_force_reroute_unscoped', 'route.py a.kicad_pcb b.kicad_pcb '

@@ -21,7 +21,13 @@ Checks:
      of the layers, a layer not named keeps its positional default, and 0
      strength still disables the preference;
   5. a malformed --layer-directions is refused by route.py with a usage error
-     that says why (not a traceback), before any routing.
+     that says why (not a traceback), before any routing; so is an axis for
+     a layer the run does not route on (a negative --layer-costs entry);
+  6. argparse accepts an unambiguous abbreviation (`--pres keyboard`): the
+     preset read before the parse is the one the parse records, its values
+     are installed, and an abbreviated override is reported as typed;
+  7. route.py ITSELF (its real two-step parse, not a copy of it) prints the
+     resolved preset for the full and the abbreviated spelling.
 """
 from __future__ import annotations
 
@@ -56,7 +62,7 @@ def _parser():
 
 def _parse(argv):
     p = _parser()
-    name = route_presets.preset_from_argv(argv)
+    name = route_presets.preset_from_argv(argv, p)
     route_presets.apply_preset_defaults(p, name)
     return name, p.parse_args(argv)
 
@@ -113,6 +119,45 @@ class ThePreset(unittest.TestCase):
         self.assertIn('--escalation board  [preset]', text)
         self.assertEqual(route_presets.preset_report(None, args, argv, False), [])
 
+    def test_an_abbreviation_the_parser_accepts_is_the_preset_too(self):
+        for argv in (['--pres', 'keyboard'], ['--prese=keyboard'], ['--pre', 'keyboard']):
+            name, args = _parse(argv)
+            self.assertEqual(args.preset, 'keyboard', argv)
+            self.assertEqual(name, args.preset,
+                             f"{argv}: the name read before the parse is the "
+                             f"one the parse records")
+            self.assertEqual((args.via_cost, args.escalation), (300, 'board'), argv)
+        # CONTROL: read without the parser, an abbreviation is not seen --
+        # which is how a run could record a preset whose values it never got
+        self.assertIsNone(route_presets.preset_from_argv(['--pres', 'keyboard']))
+        self.assertEqual(route_presets.preset_from_argv(['--preset', 'keyboard']),
+                         'keyboard')
+
+    def test_an_abbreviated_override_still_wins_and_is_reported_as_typed(self):
+        argv = ['--pres', 'keyboard', '--via-c', '1000']
+        name, args = _parse(argv)
+        self.assertEqual(args.via_cost, 1000)
+        p = _parser()
+        self.assertTrue(route_presets.flag_given(argv, '--via-cost', p))
+        self.assertFalse(route_presets.flag_given(argv, '--escalation', p))
+        self.assertFalse(route_presets.flag_given(argv, '--via-cost'),
+                         "CONTROL: without the parser only the full spelling counts")
+        args.layer_costs, from_preset = route_presets.resolve_layer_costs(
+            name, args.layer_costs, ['F.Cu', 'B.Cu'])
+        text = '\n'.join(route_presets.preset_report(name, args, argv, from_preset, p))
+        self.assertIn('--via-cost 1000  [command line]', text)
+        self.assertIn('--escalation board  [preset]', text)
+
+    def test_a_prefix_shared_with_another_flag_is_not_the_preset(self):
+        p = _parser()
+        p.add_argument('--prefix', default=None)
+        self.assertIsNone(route_presets.preset_from_argv(['--pre', 'keyboard'], p),
+                          "'--pre' is ambiguous here; argparse refuses it")
+        with self.assertRaises(SystemExit):
+            p.parse_args(['--pre', 'keyboard'])
+        self.assertEqual(route_presets.preset_from_argv(['--pres', 'keyboard'], p),
+                         'keyboard')
+
     def test_an_unknown_preset_is_left_for_argparse_to_refuse(self):
         self.assertIsNone(route_presets.preset_from_argv(['--preset', 'nope']))
         with self.assertRaises(SystemExit):
@@ -158,6 +203,14 @@ class TheLayerAxes(unittest.TestCase):
         with self.assertRaises(ValueError) as cm:
             p(['In1.Cu=h'], ['F.Cu', 'B.Cu'])
         self.assertIn("not one of this run's layers", str(cm.exception))
+        # a layer priced negative is not routed on: an axis for it does nothing
+        with self.assertRaises(ValueError) as cm:
+            p(['In1.Cu=h'], ['F.Cu', 'In1.Cu', 'B.Cu'], [1.0, -1, 1.0])
+        self.assertIn('negative --layer-costs entry', str(cm.exception))
+        self.assertEqual(p(['B.Cu=h'], ['F.Cu', 'In1.Cu', 'B.Cu'], [1.0, -1, 1.0]),
+                         {'B.Cu': 'h'})
+        self.assertEqual(p(['B.Cu=h'], ['F.Cu', 'B.Cu'], []), {'B.Cu': 'h'},
+                         "no prices given: every listed layer is routed")
 
     def test_the_log_words(self):
         w = route_presets.layer_direction_words
@@ -189,7 +242,38 @@ class TheCli(unittest.TestCase):
             run_utils.check([sys.executable, run_utils.tool('route.py'), src, out,
                              '--nets', 'A', '--layer-directions', 'In9.Cu=h'],
                             refuse="not one of this run's layers", code=2)
+            run_utils.check([sys.executable, run_utils.tool('route.py'), src, out,
+                             '--nets', 'A', '--layers', 'F.Cu', 'B.Cu',
+                             '--layer-costs', '1.0', '-1',
+                             '--layer-directions', 'B.Cu=h'],
+                            refuse='negative --layer-costs entry', code=2)
             self.assertFalse(os.path.exists(out), "a refused command writes no board")
+
+    def test_route_py_resolves_the_preset_however_it_is_spelled(self):
+        from synth import RoutingBoard
+        b = RoutingBoard()
+        n = b.net('A')
+        b.pad('R1', 10, 10, n)
+        b.pad('R2', 20, 10, n)
+        with tempfile.TemporaryDirectory() as wd:
+            src = os.path.join(wd, 'in.kicad_pcb')
+            with open(src, 'w') as f:
+                f.write(b.text())
+            for k, spelling in enumerate((['--preset', 'keyboard'],
+                                          ['--pres', 'keyboard'],
+                                          ['--prese=keyboard', '--via-c', '1000'])):
+                out = os.path.join(wd, f'out{k}.kicad_pcb')
+                r = run_utils.check([sys.executable, run_utils.tool('route.py'), src, out,
+                                     '--nets', 'A', '--no-fix-drc-settings', *spelling],
+                                    accept=True)
+                text = (r.stdout or '') + (r.stderr or '')
+                self.assertIn("Preset 'keyboard' resolved to:", text, spelling)
+                self.assertIn('--layer-costs 1 1  [preset]', text, spelling)
+                self.assertIn('--escalation board  [preset]', text, spelling)
+                want = ('--via-cost 1000  [command line]' if '--via-c' in spelling
+                        else '--via-cost 300  [preset]')
+                self.assertIn(want, text, spelling)
+                self.assertTrue(os.path.isfile(out), spelling)
 
 
 if __name__ == '__main__':

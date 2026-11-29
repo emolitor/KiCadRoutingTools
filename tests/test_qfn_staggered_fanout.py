@@ -21,8 +21,15 @@ The planner (qfn_fanout/staggered.py), on synthetic lanes and obstacles:
      the pad pitch and fans beyond it; nothing comes within clearance of the
      wall, and the run-out ahead of every end is free.
   4. A pocket open only along the edge: the bundle turns the corner.
-  5. A pad pitch below track width plus clearance: straight escapes only, and
-     the report says why.
+  5. A pad pitch below track width plus clearance: no fan, and only the
+     straight escapes that are legal against each other are laid -- the pads
+     between them are dropped and the report says why.
+  5c. A bundle that falls back to straight escapes beside a placed bundle
+     lays no straight within clearance of a placed lane: that pad is dropped
+     and reported. CONTROLS: with the placed bundle absent both pads get a
+     straight; with the check disabled the illegal straight is laid.
+  5d. A bare escape that clears the placed copper and only stands in a
+     run-out is still laid, and the run says so.
   6. A pad whose straight escape is blocked is dropped, the rest still fan.
   7. A part rotated off the axes: the same shapes, bends still 45 degrees.
   7b. A bundle's search is bounded by a COUNT of segment checks: cut short
@@ -31,6 +38,10 @@ The planner (qfn_fanout/staggered.py), on synthetic lanes and obstacles:
   7c. The run-out ahead of a placed bundle's ends is kept free by the next
      bundle. CONTROL: with that one check disabled the same two bundles put
      an end of the second inside a run-out of the first.
+
+Lane spacing is measured by `independent_gap`, written out in this file, not
+by the distance function the planner itself uses (test 0 checks the two agree
+on random segments, so a defect in either shows).
 
 The engine and CLI, on a 48-pin 0.4 mm QFN:
 
@@ -41,6 +52,7 @@ The engine and CLI, on a 48-pin 0.4 mm QFN:
      `--fan-pitch`.
  10. With a foreign via and track in front of one side the result is still
      clean: the plan goes round existing copper.
+ 11. `--fan-pitch 0` (and a negative or non-finite one) is a usage error.
 """
 from __future__ import annotations
 
@@ -118,13 +130,35 @@ def runout_gap(plan, first, second):
             if lb.net_id not in second:
                 continue
             for a, b in zip(lb.points, lb.points[1:]):
-                best = min(best, segment_to_segment_distance(
-                    x1, y1, rx, ry, a[0], a[1], b[0], b[1]))
+                best = min(best, independent_gap((x1, y1), (rx, ry), a, b))
     return best
 
 
+def independent_gap(a1, a2, b1, b2):
+    """The distance between two segments, worked out here and NOT with the
+    planner's own `segment_to_segment_distance`: zero if they cross, else the
+    least of the four end-to-other-segment distances."""
+    def side(p, q, r):
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+    def point_to_segment(p, q, r):
+        vx, vy = r[0] - q[0], r[1] - q[1]
+        length2 = vx * vx + vy * vy
+        t = 0.0 if length2 == 0 else max(0.0, min(1.0, (
+            (p[0] - q[0]) * vx + (p[1] - q[1]) * vy) / length2))
+        return math.hypot(p[0] - (q[0] + t * vx), p[1] - (q[1] + t * vy))
+
+    d1, d2 = side(a1, a2, b1), side(a1, a2, b2)
+    d3, d4 = side(b1, b2, a1), side(b1, b2, a2)
+    if d1 * d2 < 0 and d3 * d4 < 0:
+        return 0.0
+    return min(point_to_segment(a1, b1, b2), point_to_segment(a2, b1, b2),
+               point_to_segment(b1, a1, a2), point_to_segment(b2, a1, a2))
+
+
 def min_lane_gap(plan):
-    """The smallest centre-line distance between two lanes of different nets."""
+    """The smallest centre-line distance between two lanes of different nets,
+    by the independent measure."""
     best = math.inf
     for i, la in enumerate(plan.lanes):
         for lb in plan.lanes[i + 1:]:
@@ -132,8 +166,7 @@ def min_lane_gap(plan):
                 continue
             for a1, a2 in zip(la.points, la.points[1:]):
                 for b1, b2 in zip(lb.points, lb.points[1:]):
-                    best = min(best, segment_to_segment_distance(
-                        a1[0], a1[1], a2[0], a2[1], b1[0], b1[1], b2[0], b2[1]))
+                    best = min(best, independent_gap(a1, a2, b1, b2))
     return best
 
 
@@ -165,6 +198,20 @@ class ThePlanner(unittest.TestCase):
                                 f"a leg at {ang:.3f} degrees to the escape axis")
             first = leg_angles(lane, e)[0]
             self.assertLess(first, 1e-6, "every lane leaves its pad straight")
+
+    def test_00_the_two_distance_measures_agree(self):
+        import random
+        rng = random.Random(7)
+        for _ in range(2000):
+            pts = [(rng.uniform(0, 3), rng.uniform(0, 3)) for _ in range(4)]
+            if rng.random() < 0.2:                       # parallel pairs too
+                pts[3] = (pts[2][0] + pts[1][0] - pts[0][0],
+                          pts[2][1] + pts[1][1] - pts[0][1])
+            mine = independent_gap(*pts)
+            theirs = segment_to_segment_distance(
+                pts[0][0], pts[0][1], pts[1][0], pts[1][1],
+                pts[2][0], pts[2][1], pts[3][0], pts[3][1])
+            self.assertAlmostEqual(mine, theirs, places=9, msg=str(pts))
 
     def test_01_control_unstaggered_diagonals_are_illegal(self):
         a, b = (100.0, 100.5), (100.4, 100.5)        # same depth, 0.4 apart
@@ -222,16 +269,26 @@ class ThePlanner(unittest.TestCase):
                             for a in leg_angles(l, (0.0, 1.0))[-1:]),
                         "the last leg runs along the edge")
 
-    def test_05_a_pitch_below_width_plus_clearance_stays_straight(self):
+    def test_05_a_pitch_below_width_plus_clearance_lays_only_legal_straights(self):
         plan = plan_of(lanes(4, pitch=0.3), pad_pitch=0.3)
         self.assertEqual([g['shape'] for g in plan.groups], ['straight'])
         self.assertTrue(any('below track width plus clearance' in l
                             for l in plan.lines), plan.lines)
+        # 0.3 mm apart, two neighbouring straights are 0.05 mm short of the
+        # 0.35 mm they need at ANY length: every second pad has no legal
+        # escape, and is dropped, not laid across its neighbour
+        laid = sorted(int(l.info.pad.net_name[1:]) for l in plan.lanes)
+        gone = sorted(int(pi.pad.net_name[1:]) for pi in plan.dropped)
+        self.assertEqual(len(laid), 2)
+        self.assertEqual(laid[1] - laid[0], 2, "the two laid are not neighbours")
+        self.assertEqual(sorted(laid + gone), [0, 1, 2, 3], "laid or reported")
+        self.assertGreaterEqual(min_lane_gap(plan), NEED - 1e-6)
+        self.assertTrue(any('2 pad(s) with no legal straight escape dropped' in l
+                            for l in plan.lines), plan.lines)
+        self.assertEqual(plan.groups[0]['lanes'], 2)
+        self.assertEqual(plan.groups[0]['dropped'], 2)
         for lane in plan.lanes:
             self.assertEqual(len(lane.points), 2)
-            self.assertAlmostEqual(lane.points[-1][1] - lane.points[0][1], 0.5,
-                                   msg="only the bare escape past the pad",
-                                   places=6)
 
     def test_05b_a_closed_pocket_gets_straight_escapes_with_staggered_ends(self):
         # walls on three sides, the front one 2 mm out: no fan, corner or
@@ -249,6 +306,84 @@ class ThePlanner(unittest.TestCase):
         for a, b in zip(depths, depths[1:]):
             self.assertGreaterEqual(abs(a - b), 0.6 - 1e-6,
                                     "neighbouring ends are staggered in depth")
+
+    def test_05c_a_fallback_bundle_lays_nothing_across_a_placed_bundle(self):
+        import qfn_fanout.staggered as st
+
+        def second():
+            # two pads round the corner from `first`, escaping along +x into
+            # a pocket closed ahead and on its far side: no fan or corner
+            # fits, so they fall back to straight escapes
+            out = lanes(2, origin=(102.2, 100.3), e=(1.0, 0.0))
+            for k, pi in enumerate(out):
+                pi.pad.net_id, pi.pad.net_name = 50 + k, f'M{k}'
+                pi.side, pi.pad.pad_number = 'right', f'R{k + 1}'
+            return out
+
+        # `first` is boxed so that it turns the corner and runs along +x at
+        # y = 100.6, 0.3 mm from M0's line: no straight from M0 can clear it
+        rects = [(96.0, 104.2, 102.2, 105.0), (96.0, 99.0, 99.2, 105.0),
+                 (103.4, 97.0, 104.0, 100.25), (102.75, 98.6, 104.0, 99.55)]
+        a_nets, b_nets = {10, 11, 12, 13}, {50, 51}
+
+        alone = plan_of(second(), rects)
+        self.assertEqual([g['shape'] for g in alone.groups], ['straight'])
+        self.assertEqual(sorted(l.info.pad.net_name for l in alone.lanes), ['M0', 'M1'],
+                         "CONTROL: with nothing placed both pads get a straight")
+        self.assertEqual(alone.dropped, [])
+
+        keep = (st._Planner.clear_of_placed, st._Planner.clear_of_reserved)
+        try:
+            st._Planner.clear_of_placed = lambda self, pts, net_id: True
+            st._Planner.clear_of_reserved = lambda self, pts, net_id: True
+            blind = plan_of(lanes(4) + second(), rects)
+        finally:
+            st._Planner.clear_of_placed, st._Planner.clear_of_reserved = keep
+        self.assertEqual(sorted(l.info.pad.net_name for l in blind.lanes
+                                if l.net_id in b_nets), ['M0', 'M1'])
+        self.assertLess(min_lane_gap(blind), NEED - 1e-6,
+                        "CONTROL: laid without the check, M0's straight is "
+                        "closer to the placed lane than the rule allows")
+
+        plan = plan_of(lanes(4) + second(), rects)
+        self.assertEqual([g['shape'] for g in plan.groups], ['corner', 'straight'])
+        self.assertEqual([l.info.pad.net_name for l in plan.lanes
+                          if l.net_id in b_nets], ['M1'])
+        self.assertEqual([pi.pad.net_name for pi in plan.dropped], ['M0'],
+                         "the pad with no legal escape is reported, not laid")
+        self.assertGreaterEqual(min_lane_gap(plan), NEED - 1e-6)
+        self.assertGreaterEqual(runout_gap(plan, a_nets, b_nets), NEED - 1e-6)
+        self.assertTrue(any('1 pad(s) with no legal straight escape dropped' in l
+                            for l in plan.lines), plan.lines)
+
+    def test_05d_a_bare_escape_that_only_meets_a_run_out_is_still_laid(self):
+        def second():
+            # as 05c, but 1.4 mm further along: past the END of the placed
+            # lane, beside the run-out ahead of it and not beside its copper
+            out = lanes(2, origin=(103.6, 100.3), e=(1.0, 0.0))
+            for k, pi in enumerate(out):
+                pi.pad.net_id, pi.pad.net_name = 50 + k, f'M{k}'
+                pi.side, pi.pad.pad_number = 'right', f'R{k + 1}'
+            return out
+
+        rects = [(96.0, 104.2, 102.2, 105.0), (96.0, 99.0, 99.2, 105.0),
+                 (104.8, 97.0, 105.4, 100.25), (104.15, 98.6, 105.4, 99.55)]
+        a_nets, b_nets = {10, 11, 12, 13}, {50, 51}
+        plan = plan_of(lanes(4) + second(), rects)
+        self.assertEqual([g['shape'] for g in plan.groups], ['corner', 'straight'])
+        self.assertEqual(sorted(l.info.pad.net_name for l in plan.lanes
+                                if l.net_id in b_nets), ['M0', 'M1'],
+                         "both pads keep an escape")
+        self.assertEqual(plan.dropped, [])
+        self.assertGreaterEqual(min_lane_gap(plan), NEED - 1e-6,
+                                "no copper rule is broken")
+        self.assertLess(runout_gap(plan, a_nets, b_nets), NEED - 1e-6,
+                        "the fixture: M0's bare escape does stand in a run-out")
+        self.assertTrue(any('1 bare escape(s) laid inside a run-out' in l
+                            for l in plan.lines), plan.lines)
+        m0 = next(l for l in plan.lanes if l.info.pad.net_name == 'M0')
+        self.assertAlmostEqual(m0.points[-1][0] - m0.points[0][0], 0.5, places=6,
+                               msg="and it is the bare escape, not a longer one")
 
     def test_06_a_blocked_escape_is_dropped_and_the_rest_fan(self):
         infos = lanes(3) + lanes(1, origin=(105.0, 100.0))
@@ -382,6 +517,31 @@ def stub_ends(path):
     return {k: (v[1], v[2]) for k, v in ends.items()}
 
 
+def fan_tracks(path):
+    """{net name: [((x1, y1), (x2, y2)), ...]} of the fanned nets' copper."""
+    from kicad_parser import parse_kicad_pcb
+    p = parse_kicad_pcb(path)
+    out = {}
+    for s in p.segments:
+        name = p.nets[s.net_id].name
+        if name.startswith('/P'):
+            out.setdefault(name, []).append(((s.start_x, s.start_y), (s.end_x, s.end_y)))
+    return out
+
+
+def closest_tracks(tracks):
+    """The smallest centre-line distance between copper of two different
+    nets in the written board, by the independent measure."""
+    names = sorted(tracks)
+    best = math.inf
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            for a1, a2 in tracks[a]:
+                for b1, b2 in tracks[b]:
+                    best = min(best, independent_gap(a1, a2, b1, b2))
+    return best
+
+
 def closest_ends(ends):
     pts = list(ends.values())
     return min(math.hypot(a[0] - b[0], a[1] - b[1])
@@ -435,6 +595,9 @@ class TheEngine(unittest.TestCase):
         for x, y in ends.values():
             self.assertTrue(on_grid(x) and on_grid(y), (x, y))
         self.assertIn('NO DRC VIOLATIONS FOUND', drc(out))
+        # the same question asked of the WRITTEN board without check_drc:
+        # no two nets' tracks closer than track width plus clearance
+        self.assertGreaterEqual(closest_tracks(fan_tracks(out)), NEED - 1e-6)
 
     def test_10_existing_copper_is_gone_round(self):
         extra = ('  (via (at 95.6 100.2) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") '
@@ -451,12 +614,41 @@ class TheEngine(unittest.TestCase):
         self.assertIn('Staggered fan: 48 stub(s) in 4 bundle(s)', text)
         self.assertEqual(len(stub_ends(out)), 48)
         self.assertIn('NO DRC VIOLATIONS FOUND', drc(out))
-        plain = stub_ends(os.path.join(self.wd.name, 'stag.kicad_pcb')) \
-            if os.path.isfile(os.path.join(self.wd.name, 'stag.kicad_pcb')) else None
-        if plain is not None:
-            self.assertNotEqual(plain, stub_ends(out),
-                                "CONTROL: the via and track are in the open "
-                                "plan's way, so the plan must differ")
+        self.assertGreaterEqual(closest_tracks(fan_tracks(out)), NEED - 1e-6)
+        # the foreign copper itself: no fanned track within reach of the via
+        # (0.3 mm radius) or the track (0.1 mm half width)
+        via, far = (95.6, 100.2), (93.0, 97.0)
+        for name, segs in fan_tracks(out).items():
+            for a, b in segs:
+                self.assertGreaterEqual(independent_gap(a, b, via, via),
+                                        0.3 + W / 2 + CL - 1e-6, (name, a, b))
+                self.assertGreaterEqual(independent_gap(a, b, via, far),
+                                        0.1 + W / 2 + CL - 1e-6, (name, a, b))
+        # CONTROL, made here so this test stands alone: the open-field plan
+        # of the same part runs where that copper is
+        plain_out = os.path.join(self.wd.name, 'stag_plain.kicad_pcb')
+        fan(self.src, plain_out, 'staggered')
+        self.assertNotEqual(stub_ends(plain_out), stub_ends(out),
+                            "CONTROL: the via and track are in the open "
+                            "plan's way, so the plan must differ")
+        crossed = min(independent_gap(a, b, via, far)
+                      for segs in fan_tracks(plain_out).values() for a, b in segs)
+        self.assertLess(crossed, 0.1 + W / 2 + CL - 1e-6,
+                        "CONTROL: the open-field plan would have broken "
+                        "clearance to the foreign track")
+
+    def test_11_a_fan_pitch_that_is_not_a_positive_length_is_refused(self):
+        out = os.path.join(self.wd.name, 'never.kicad_pcb')
+        for bad in ('0', '-1', 'nan', 'inf'):
+            r = subprocess.run([sys.executable, tool('qfn_fanout.py'), self.src,
+                                '--component', 'U1', '--output', out,
+                                '--escape-method', 'staggered', f'--fan-pitch={bad}'],
+                               capture_output=True, text=True, cwd=ROOT)
+            text = r.stdout + r.stderr
+            self.assertEqual(r.returncode, 2, text[-600:])
+            self.assertIn('--fan-pitch must be a positive number of mm', text)
+            self.assertNotIn('Traceback', text)
+        self.assertFalse(os.path.exists(out), "a refused command writes no board")
 
 
 if __name__ == '__main__':

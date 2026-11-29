@@ -2885,15 +2885,20 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     if _sxs:
         _lo_x, _hi_x = min(_sxs), max(_sxs)
         _lo_y, _hi_y = min(_sys), max(_sys)
+        _copper_radius = lambda p: 0.5 * math.hypot(p.size_x or 0.0, p.size_y or 0.0)
         if escape_method == 'staggered':
             # a planned bundle runs on past the nearby parts before it
-            # spreads, so every pad it could reach is measured
-            from qfn_fanout.staggered import MAX_REACH as _stag_reach
+            # spreads, so every pad it could reach is measured: as far as a
+            # lane and its run-out can go on a board axis at any part
+            # rotation (PLAN_REACH), and by the pad's real copper -- a custom
+            # pad's polygons can reach past its nominal size
+            from qfn_fanout.staggered import PLAN_REACH as _stag_reach
+            from bga_fanout.geometry import pad_reach as _copper_radius
             _lo_x, _hi_x = _lo_x - _stag_reach, _hi_x + _stag_reach
             _lo_y, _hi_y = _lo_y - _stag_reach, _hi_y + _stag_reach
 
         def _pad_near(p):
-            r = 0.5 * math.hypot(p.size_x or 0.0, p.size_y or 0.0) + _pad_reach
+            r = _copper_radius(p) + _pad_reach
             return (_lo_x - r <= p.global_x <= _hi_x + r
                     and _lo_y - r <= p.global_y <= _hi_y + r)
 
@@ -2901,10 +2906,11 @@ def _generate_qfn_fanout_all(footprint: Footprint,
                         if _pad_near(p)]
     else:
         foreign_pads = []
-    # each pad with the reach of its bounding circle, for _seg_grazes
-    _foreign_pad_reach = [
-        (p, 0.5 * math.hypot(p.size_x or 0.0, p.size_y or 0.0) + _pad_reach)
-        for p in foreign_pads]
+    # each pad with the reach of the circle that holds ALL its copper (a
+    # custom pad's polygons included), for the box reject in _seg_grazes
+    from bga_fanout.geometry import pad_reach as _all_copper_radius
+    _foreign_pad_reach = [(p, _all_copper_radius(p) + _pad_reach)
+                          for p in foreign_pads]
 
     # Escape room for NEIGHBOURING chips: the stubs their own fanout would lay,
     # each cut at the midline of a gap shared with this part. Only this part's
@@ -3478,6 +3484,8 @@ def main():
     if len(args.power_nets) != len(args.power_nets_widths):
         parser.error(f"--power-nets ({len(args.power_nets)}) and --power-nets-widths "
                      f"({len(args.power_nets_widths)}) must have the same length")
+    if not (math.isfinite(args.fan_pitch) and args.fan_pitch > 0):
+        parser.error(f"--fan-pitch must be a positive number of mm, got {args.fan_pitch}")
     from fix_kicad_drc_settings import warn_if_missing_project_floor
     warn_if_missing_project_floor(args.pcb)  # #441: a dropped sibling .kicad_pro strands the DRC floor
     # #1328: an omitted --clearance is the board's Default net class, as on

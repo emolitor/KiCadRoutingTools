@@ -19,7 +19,8 @@ Here a run of adjacent pads is planned as ONE bundle of lanes:
 * the lane ends are spread to `fan_pitch` (about 1 mm: room at each end for a
   track either side, or a via of its own) and land on the routing grid.
 
-A bundle takes the cheapest (least copper) of these shapes that is legal:
+A bundle takes one of these shapes, the least copper among the legal
+candidates its search reaches:
 
   fan     straight - 45 - straight, the lanes moving sideways by amounts that
           grow across the bundle (one-sided, or a V about a pivot lane);
@@ -33,13 +34,27 @@ segment (the radial fan's own test: board edge, existing tracks and vias,
 holes and keep-outs, every pad's true copper), by exact segment distances
 between the plan's lanes at the nets' pair clearance, and by a run-out probe:
 the first `RUNOUT` mm straight ahead of each lane end must be free too, so an
-end is never laid facing a wall, and a later bundle keeps out of it. A bundle with no room for `fan_pitch` is
-tried at smaller pitches and, last, left as straight escapes with staggered
-ends.
+end is never laid facing a wall, and a later bundle keeps out of it. A bundle
+with no room for `fan_pitch` is tried at smaller pitches and, last, left as
+straight escapes with staggered ends. A straight escape is laid only where it
+clears the lanes already planned -- a pad with none is dropped and reported --
+and keeps out of their run-outs where it can: a bare escape that cannot is
+laid and reported. The straight escapes themselves are promised no run-out.
+
+The search is a fixed order of candidates, not an optimiser: fans before
+corners, a jog only when neither exists, the largest pitch that works, the
+first bend stagger that works at it, and for a corner the first depth that
+has a legal candidate. Within what it reaches it keeps the least copper.
+`CHECK_BUDGET` bounds each bundle's search on its own (the check cache is
+emptied between bundles, so one bundle's search cannot change what the next
+one's budget buys).
 
 Geometry is worked in a per-bundle frame (depth along the pads' escape axis,
-lateral along the edge) and is exact for any part rotation; lane ends land on
-the routing grid when the part is placed at a multiple of 90 degrees.
+lateral along the edge) and is exact for any part rotation. On a part placed
+at a multiple of 90 degrees the front the ends finish on is on the routing
+grid, and so is every end that moved sideways from a snapped anchor; a fan
+whose pivot lane runs straight keeps that pad's own line, and its other ends
+sit whole pitches from it, on the grid only if the pad is.
 """
 from __future__ import annotations
 
@@ -58,6 +73,12 @@ MAX_REACH = 12.0
 #: router to leave the end, drop a via and turn. At 1.0 an end could still be
 #: laid facing a pad just past the probe, and a neighbour's via then closed it.
 RUNOUT = 2.0
+#: The furthest (mm) from a pad centre, along either board axis, that the plan
+#: tests copper: a lane may reach MAX_REACH along each of the part's own axes
+#: (sqrt(2) times that on a board axis for a part at 45 degrees), and the
+#: run-out probe goes RUNOUT beyond a lane's end. The caller must measure
+#: every pad within this of the pads being fanned.
+PLAN_REACH = MAX_REACH * math.sqrt(2) + RUNOUT
 #: Shortest final straight (mm) after a lane's last bend.
 TAIL_MIN = 0.1
 #: tan(22.5 deg): the bend-point stagger per mm of lane spacing that makes
@@ -622,6 +643,8 @@ def plan_staggered_fanout(pad_infos,
             gaps += [b - a for a, b in zip(lat, lat[1:]) if b - a > 1e-3]
         pad_pitch = min(gaps) if gaps else 0.5
     grid = grid_step if grid_step and grid_step > 0 else 0.0
+    if not (fan_pitch and math.isfinite(fan_pitch) and fan_pitch > 0):
+        raise ValueError(f"fan_pitch must be a positive number of mm, got {fan_pitch!r}")
     pitches = []
     for f in _PITCH_LADDER:
         p = fan_pitch * f
@@ -640,6 +663,10 @@ def plan_staggered_fanout(pad_infos,
     for g in groups:
         if cancel is not None and cancel():
             break
+        # each bundle starts with an empty check cache: what its budget buys
+        # then depends on the bundle and the board, not on which checks the
+        # bundles before it happened to make
+        planner._cache = {}
         g.find_straight_max()
         label = (f"{g.infos[0].side} pads "
                  f"{g.infos[0].pad.pad_number}..{g.infos[-1].pad.pad_number} "
@@ -681,14 +708,31 @@ def plan_staggered_fanout(pad_infos,
                                  if cut_short else ""))
             continue
         paths, dropped = g.straight_only()
+        in_runout = 0
         for i, pts in sorted(paths.items()):
-            board = [fr.to_board(*p) for p in pts]
-            # a staggered end must still clear what is already planned
-            if not planner.clear_of_placed(board, g.nets[i]):
-                board = [board[0], fr.to_board(g.z[i] + g.h[i] + extension, g.u[i])]
+            # The staggered end, else the bare escape, whichever clears every
+            # lane already planned (this bundle's included) and every run-out
+            # promised to one. A bare escape that clears the LANES but not a
+            # run-out is still laid: it reaches a track width past its own
+            # pad, and a pad with no escape at all is the worse outcome. One
+            # that does not clear the lanes is never laid: the pad is dropped.
+            bare = [fr.to_board(*pts[0]),
+                    fr.to_board(g.z[i] + g.h[i] + extension, g.u[i])]
+            board = None
+            for b in ([fr.to_board(*p) for p in pts], bare):
+                if planner.clear_of_placed(b, g.nets[i]) \
+                        and planner.clear_of_reserved(b, g.nets[i]):
+                    board = b
+                    break
+            if board is None and planner.clear_of_placed(bare, g.nets[i]):
+                board = bare
+                in_runout += 1
+            if board is None:
+                dropped.append(i)
+                continue
             plan.lanes.append(PlannedLane(g.infos[i], board, 'straight'))
             planner.placed.append((board, g.nets[i]))
-        for i in dropped:
+        for i in sorted(dropped):
             plan.dropped.append(g.infos[i])
         plan.groups.append({'label': label, 'shape': 'straight', 'pitch': g.pitch,
                             'lanes': g.n - len(dropped), 'dropped': len(dropped)})
@@ -698,8 +742,10 @@ def plan_staggered_fanout(pad_infos,
                "no legal fan found at " + ', '.join(f"{p:g}" for p in pitches) + " mm pitch")
         plan.lines.append(f"Staggered fan: {label}: straight escapes with staggered "
                           f"ends ({why})"
-                          + (f"; {len(dropped)} pad(s) with no straight escape dropped"
-                             if dropped else ""))
+                          + (f"; {in_runout} bare escape(s) laid inside a run-out "
+                             f"kept for an earlier bundle" if in_runout else "")
+                          + (f"; {len(dropped)} pad(s) with no legal straight escape "
+                             f"dropped" if dropped else ""))
     plan.lines.append(f"Staggered fan: {len(plan.lanes)} stub(s) in "
                       f"{len(groups)} bundle(s), {planner.checks} segment checks")
     return plan

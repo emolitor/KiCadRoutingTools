@@ -234,9 +234,17 @@ def _layer_directions(ns, cwd):
         # the layers are the board's when --layers is omitted, which the
         # command alone cannot say; its spelling is judged either way
         parse_layer_directions(getattr(ns, 'layer_directions', None),
-                               getattr(ns, 'layers', None))
+                               getattr(ns, 'layers', None),
+                               getattr(ns, 'layer_costs', None))
     except ValueError as e:
         return f"--layer-directions: {e}"
+
+
+def _fan_pitch_not_positive(ns, cwd):
+    import math
+    v = getattr(ns, 'fan_pitch', None)
+    if v is not None and not (math.isfinite(v) and v > 0):
+        return f"--fan-pitch must be a positive number of mm, got {v}"
 
 
 def _route_group_empty(ns, cwd):
@@ -342,7 +350,8 @@ POST_PARSE = {
     'route_disconnected_planes.py': (_fab_overrides_missing, _output_twice,
                                      _repair_count_mismatch),
     'bga_fanout.py': (_fab_overrides_missing,),
-    'qfn_fanout.py': (_power_nets_count_mismatch, _fab_overrides_missing),
+    'qfn_fanout.py': (_power_nets_count_mismatch, _fan_pitch_not_positive,
+                      _fab_overrides_missing),
     'place_fanout_clearance.py': (_cap_clearance_not_finite,
                                   _cap_intent_unreadable,
                                   _fab_overrides_missing),
@@ -361,6 +370,11 @@ REFUSAL_SITES = {
         'specify the output path once: positional': ('argv', '_output_twice'),
         '--via-span: ': ('board', "the board's copper layers"),
         '--layer-directions: ': ('argv', '_layer_directions'),
+        '--preset: read as ': (
+            'never a step', "a guard on route.py's own two-step read of "
+                            "--preset: the pre-parse reads it as argparse "
+                            "does, abbreviations included, so no command "
+                            "argparse accepts reaches it"),
         'except GroupError from parse_sources':
             ('never a step', 'under --list-groups, which is refused'),
         'if args.group is not None and (not args.group.strip())':
@@ -451,6 +465,7 @@ REFUSAL_SITES = {
         'except _SpanError from generate_qfn_fanout':
             ('board', "the part's layer against the via span on the board's stack"),
         '--power-nets (': ('argv', '_power_nets_count_mismatch'),
+        '--fan-pitch must be a positive number of': ('argv', '_fan_pitch_not_positive'),
         'call:fab_tier_from_args': ('file', '_fab_overrides_missing'),
         'if qfn_components': ('board', "auto-detects the QFN on the board"),
         'if args.component not in pcb_data.footprints':

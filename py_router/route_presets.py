@@ -76,17 +76,40 @@ def add_preset_args(parser: argparse.ArgumentParser) -> None:
              "--direction-preference-cost; 0 turns the preference off.")
 
 
-def preset_from_argv(argv: Sequence[str]) -> Optional[str]:
+def _spells(token: str, flag: str,
+            parser: Optional[argparse.ArgumentParser]) -> bool:
+    """Whether ``token`` is how ``parser`` reads ``flag``: the flag itself
+    (``--flag`` or ``--flag=value``) or, as argparse allows, a prefix of it
+    that no other option of the parser shares."""
+    name = token.split('=', 1)[0]
+    if name == flag:
+        return True
+    if parser is None or not getattr(parser, 'allow_abbrev', True):
+        return False
+    if not name.startswith('--') or len(name) < 3 or not flag.startswith(name):
+        return False
+    options = [o for a in parser._actions for o in a.option_strings]
+    return name not in options and [o for o in options if o.startswith(name)] == [flag]
+
+
+def preset_from_argv(argv: Sequence[str],
+                     parser: Optional[argparse.ArgumentParser] = None
+                     ) -> Optional[str]:
     """The ``--preset`` on ``argv``, read before the full parse so its values
-    can be installed as defaults. An unknown name is left for argparse to
-    refuse with its usual usage error."""
-    pre = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    pre.add_argument('--preset', default=None)
-    try:
-        known, _ = pre.parse_known_args(list(argv))
-    except SystemExit:
-        return None
-    return known.preset if known.preset in PRESETS else None
+    can be installed as defaults. Given the ``parser``, an abbreviation it
+    would accept (``--pres keyboard``) is read too, so the name the parse
+    records is never one whose values were not installed. An unknown name is
+    left for argparse to refuse with its usual usage error."""
+    argv = list(argv)
+    found = None
+    for i, token in enumerate(argv):
+        if not _spells(token, '--preset', parser):
+            continue
+        if '=' in token:
+            found = token.split('=', 1)[1]
+        elif i + 1 < len(argv):
+            found = argv[i + 1]
+    return found if found in PRESETS else None
 
 
 def apply_preset_defaults(parser: argparse.ArgumentParser,
@@ -97,19 +120,24 @@ def apply_preset_defaults(parser: argparse.ArgumentParser,
         parser.set_defaults(**PRESETS[name])
 
 
-def flag_given(argv: Sequence[str], flag: str) -> bool:
-    """Whether ``flag`` was typed, as ``--flag value`` or ``--flag=value``."""
-    return any(a == flag or a.startswith(flag + '=') for a in argv)
+def flag_given(argv: Sequence[str], flag: str,
+               parser: Optional[argparse.ArgumentParser] = None) -> bool:
+    """Whether ``flag`` was typed, as ``--flag value`` or ``--flag=value`` --
+    or, given the ``parser``, as an abbreviation it accepts."""
+    return any(_spells(a, flag, parser) for a in argv)
 
 
 def parse_layer_directions(specs: Optional[Sequence[str]],
-                           known_layers: Optional[Sequence[str]] = None
+                           known_layers: Optional[Sequence[str]] = None,
+                           layer_costs: Optional[Sequence[float]] = None
                            ) -> Optional[Dict[str, str]]:
     """``['B.Cu=h', 'F.Cu=v']`` -> ``{'B.Cu': 'h', 'F.Cu': 'v'}``.
 
     Raises ValueError for a malformed entry, an unknown axis, a layer named
     twice or -- when ``known_layers`` is given -- a layer the run does not
-    route on. None / empty -> None (the positional default)."""
+    route on: one it does not list, or (given ``layer_costs``, aligned to
+    ``known_layers``) one whose cost is negative, where no track is laid and
+    an axis would do nothing. None / empty -> None (the positional default)."""
     if not specs:
         return None
     out: Dict[str, str] = {}
@@ -123,6 +151,11 @@ def parse_layer_directions(specs: Optional[Sequence[str]],
         if known_layers is not None and layer not in known_layers:
             raise ValueError(f"layer {layer} is not one of this run's layers "
                              f"({', '.join(known_layers)})")
+        if known_layers is not None and layer_costs:
+            i = list(known_layers).index(layer)
+            if i < len(layer_costs) and layer_costs[i] < 0:
+                raise ValueError(f"layer {layer} has a negative --layer-costs entry, so "
+                                 f"no track is routed on it and an axis would do nothing")
         out[layer] = _AXES[axis]
     return out
 
@@ -157,9 +190,11 @@ def layer_direction_words(layers: Sequence[str],
 
 
 def preset_report(name: Optional[str], args, argv: Sequence[str],
-                  layers_costs_from_preset: bool) -> List[str]:
+                  layers_costs_from_preset: bool,
+                  parser: Optional[argparse.ArgumentParser] = None) -> List[str]:
     """The lines a run prints for ``--preset``: each value the preset covers,
-    as resolved, and whether the preset or the command line set it."""
+    as resolved, and whether the preset or the command line set it (given the
+    ``parser``, a flag typed as an abbreviation counts as typed)."""
     if not name:
         return []
     rows = []
@@ -169,7 +204,7 @@ def preset_report(name: Optional[str], args, argv: Sequence[str],
     for dest in PRESETS[name]:
         flag = _FLAG[dest]
         rows.append((flag, f"{getattr(args, dest)}",
-                     'command line' if flag_given(argv, flag) else 'preset'))
+                     'command line' if flag_given(argv, flag, parser) else 'preset'))
     lines = [f"Preset '{name}' resolved to:"]
     lines += [f"  {flag} {value}  [{src}]" for flag, value, src in rows]
     return lines

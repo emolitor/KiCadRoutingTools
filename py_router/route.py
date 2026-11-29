@@ -11379,7 +11379,7 @@ For differential pair routing, use route_diff.py:
     route_presets.add_preset_args(parser)
     # --preset moves DEFAULTS, so it is read before the parse and every flag
     # typed on the command line still wins.
-    _preset = route_presets.preset_from_argv(sys.argv[1:])
+    _preset = route_presets.preset_from_argv(sys.argv[1:], parser)
     route_presets.apply_preset_defaults(parser, _preset)
     if '--capabilities' in sys.argv[1:]:
         # Answered BEFORE parse_args, and before any board is touched:
@@ -11400,6 +11400,12 @@ For differential pair routing, use route_diff.py:
     # negative rail (-12V, -5V) is read as an unknown option and argparse exits
     # 2 before this line's result is ever used.
     args = __import__("cli_nets").pin_dash_digit_values(parser).parse_args()
+    if args.preset != _preset:
+        # The values were installed from the name read BEFORE the parse. If
+        # the parse then records a different one, the run would claim a
+        # preset it does not have: refuse, never route on half of it.
+        parser.error(f"--preset: read as {_preset!r} before the parse and as "
+                     f"{args.preset!r} by it; give --preset once, spelled in full")
     __import__("cli_nets").refuse_unusable_inputs(parser, args)  # #1410
     if args.power_nets and args.power_nets_widths and \
             len(args.power_nets) != len(args.power_nets_widths):
@@ -11567,11 +11573,12 @@ For differential pair routing, use route_diff.py:
     # then say what the preset came to, value by value.
     args.layer_costs, _preset_costs = route_presets.resolve_layer_costs(
         _preset, args.layer_costs, args.layers)
-    for _line in route_presets.preset_report(_preset, args, sys.argv[1:], _preset_costs):
+    for _line in route_presets.preset_report(_preset, args, sys.argv[1:], _preset_costs,
+                                             parser):
         print(_line)
     try:
         args.layer_directions = route_presets.parse_layer_directions(
-            args.layer_directions, args.layers)
+            args.layer_directions, args.layers, args.layer_costs)
     except ValueError as _lde:
         parser.error(f"--layer-directions: {_lde}")
 

@@ -130,7 +130,7 @@ the GUI's ticked via override) is drawn as asked. Nothing steps under `--escalat
 | `--nets`, `-n` | Net patterns to include | All nets |
 | `--grid-step` | Routing grid step (mm); stub ends are snapped to it (#149). Match the `--grid-step` you give `route.py` | 0.1 |
 | `--escape-method` | `stub` (surface 45° fan), `underpad` (via-drop) or `staggered` (a surface fan planned per side, see below); with `--nets`, `underpad` also escapes **interior (under-body) pads** (issue #410) | stub |
-| `--fan-pitch` | `--escape-method staggered`: the pitch (mm) a pad group's stub ends are spread to | 1.0 |
+| `--fan-pitch` | `--escape-method staggered`: the pitch (mm) a pad group's stub ends are spread to; must be a positive number | 1.0 |
 | `--via-size` | Underpad escape via outer diameter (mm) | the board's Default class, else 0.45 |
 | `--via-drill` | Underpad escape via drill diameter (mm) | the board's Default class, else 0.25 |
 | `--board-edge-clearance` | Stub/via copper to the Edge.Cuts outline (mm); stubs are shortened or dropped, underpad vias near the edge rejected (#288) | the board's `min_copper_edge_clearance`, else `--clearance` |
@@ -217,10 +217,9 @@ bundle instead (`qfn_fanout/staggered.py`):
   escape axis, so the diagonals keep the pad pitch (the lanes are parallel
   offsets of one centreline);
 - the lane ends finish on one front, spread to `--fan-pitch` (default 1.0 mm:
-  room at each end for a track either side or a via of its own) and on the
-  `--grid-step` grid.
+  room at each end for a track either side or a via of its own).
 
-A bundle takes the shape with the least copper that is legal: a **fan**
+A bundle takes one of three shapes: a **fan**
 (straight, 45°, straight; one-sided or a V), a **corner** (straight, 45°, then
 along the part's edge with the lanes stacked `--fan-pitch` apart), or a **jog**
 (a 45° step sideways at the pad pitch to pass a gap between nearby parts, then
@@ -228,12 +227,23 @@ a fan). Every whole segment is tested with the stub fan's own checks (board
 edge, existing tracks and vias, holes and keep-outs, every pad's true copper,
 the net classes), the lanes are measured against each other exactly, and the
 first 2 mm straight ahead of each end must be free -- of the board, and of
-every bundle planned after it. A bundle with no
+every bundle planned after it.
+
+The search is a fixed order of candidates, not an optimiser: fans before
+corners, a jog only when neither exists, the largest pitch that works, the
+first bend stagger that works at it, and for a corner the first depth that has
+a legal candidate; among what it reaches it keeps the least copper. A bundle with no
 room for `--fan-pitch` is tried at 0.8 and 0.6 of it and, last, left as
-straight escapes with staggered ends; the run prints one `Staggered fan:` line
-per bundle saying which it got. A bundle's search stops after 40000 segment
-checks (a count, so a run is repeatable) and keeps the best plan found by
-then, which bounds the time a long pad run boxed in by other parts can cost.
+straight escapes with staggered ends. A straight escape is laid only where it
+clears the lanes already planned -- a pad with none is dropped and counted as
+failed, never laid across its neighbour -- and keeps out of their run-outs
+where it can (a bare escape that cannot is laid, and the run says so). The
+straight escapes themselves are promised no run-out. The run prints one
+`Staggered fan:` line per bundle saying which it got. A bundle's search stops after 40000 segment
+checks (a count, so a run is repeatable; each bundle's count starts from an
+empty cache, so it does not depend on the bundles before it) and keeps the
+best plan found by then, which bounds the time a long pad run boxed in by
+other parts can cost.
 
 ```bash
 python3 py_router/qfn_fanout.py board.kicad_pcb --output fanned.kicad_pcb \
@@ -243,8 +253,12 @@ python3 py_router/qfn_fanout.py board.kicad_pcb --output fanned.kicad_pcb \
 
 Limits: the stubs are laid at `--width` (a power net's stub is not widened),
 they do not end on same-net pads they pass, and nothing escalates below the
-run clearance. Lane ends land on the grid when the part sits at a multiple of
-90°. CLI only: the QFN panel cannot select it yet.
+run clearance. On a part at a multiple of 90° the front the ends finish on is
+on the `--grid-step` grid, and so is every end that moved sideways from a
+snapped anchor; a fan whose middle lane runs straight keeps that pad's own
+line, so its ends are on the grid only if the pad is. CLI only: the QFN panel
+cannot select it, and a recorded step that carries it is reported by the
+plugin's plan executor as not applied (it does not replay as a stub fan).
 
 ### Under-pad (via-drop) escape — `--escape-method underpad` (issue #164)
 
